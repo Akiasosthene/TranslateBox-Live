@@ -56,12 +56,12 @@ export default function Debug() {
         <div className="flex items-center justify-between">
           <div>
             <h1 className="text-xl md:text-2xl font-extrabold tracking-wider uppercase">{t("Debug Console")}</h1>
-            <p className="text-xs text-slate-500 mt-1">{t("TranslateBox Live — realtime diagnostics")}</p>
+            <p className="text-xs text-slate-500 mt-1">{t("Syntova — realtime diagnostics")}</p>
           </div>
           <HomeLink />
           <InterfaceLanguage />
           <Link
-            to="/"
+            to="/present"
             data-testid="debug-back-link"
             className="inline-flex items-center gap-2 rounded-lg border border-slate-700 px-4 py-2 text-sm hover:bg-slate-800 transition-colors"
           >

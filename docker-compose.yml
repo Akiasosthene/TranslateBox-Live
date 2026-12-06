@@ -8,11 +8,47 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:?Set OPENAI_API_KEY in .env}
       OPERATOR_TOKEN: ${OPERATOR_TOKEN:?Set OPERATOR_TOKEN in .env}
       OPENAI_REALTIME_MODEL: ${OPENAI_REALTIME_MODEL:-gpt-realtime-translate}
+      OPENAI_TTS_MODEL: ${OPENAI_TTS_MODEL:-gpt-4o-mini-tts}
+      TTS_RATE_LIMIT_MAX: ${TTS_RATE_LIMIT_MAX:-300}
+      OPENAI_SUMMARY_MODEL: ${OPENAI_SUMMARY_MODEL:-gpt-6-luna}
+      MAX_LANGUAGES_PER_EVENT: ${MAX_LANGUAGES_PER_EVENT:-5}
+      USAGE_CAP_MINUTES: ${USAGE_CAP_MINUTES:-0}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_ALLOWED: ${OIDC_ALLOWED:-}
+      OIDC_LABEL: ${OIDC_LABEL:-}
       CORS_ORIGINS: ${CORS_ORIGINS:?Set CORS_ORIGINS to the exact public origin}
       # Backend is accessible only on the private Compose network.
       FORWARDED_ALLOW_IPS: '*'
       EVENTS_DB_PATH: /data/events.sqlite3
-      MAX_LISTENERS: ${MAX_LISTENERS:-30}
+      MAX_LISTENERS: ${MAX_LISTENERS:-300}
+      WS_RATE_LIMIT_MAX: ${WS_RATE_LIMIT_MAX:-2000}
+      OIDC_DEFAULT_ROLE: ${OIDC_DEFAULT_ROLE:-presenter}
+      INGEST_INTERNAL_URL: rtmp://ingest:1935
+      INGEST_PUBLIC_HOST: ${INGEST_PUBLIC_HOST:-}
+      INGEST_RTMP_PORT: ${INGEST_RTMP_PORT:-1935}
+      INGEST_SRT_PORT: ${INGEST_SRT_PORT:-8890}
+      INGEST_RTMPS_PORT: ${INGEST_RTMPS_PORT:-}
+      OPENAI_CASCADE_MODEL: ${OPENAI_CASCADE_MODEL:-}
+      # Premium studio pipeline (optional): Deepgram recognition + ElevenLabs voices
+      DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY:-}
+      DEEPGRAM_MODEL: ${DEEPGRAM_MODEL:-nova-3}
+      DEEPGRAM_LANGUAGE: ${DEEPGRAM_LANGUAGE:-multi}
+      ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
+      ELEVENLABS_MODEL: ${ELEVENLABS_MODEL:-eleven_flash_v2_5}
+      ELEVENLABS_VOICE_ID: ${ELEVENLABS_VOICE_ID:-}
+      SERVER_IDLE_MINUTES: ${SERVER_IDLE_MINUTES:-30}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      LEADS_NOTIFY_TO: ${LEADS_NOTIFY_TO:-}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      MINUTE_PACKS: ${MINUTE_PACKS:-}
     volumes:
       - event_data:/data
     expose:
@@ -22,6 +58,20 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+  # Stream ingest: RTMP / SRT (and RTMPS when a certificate is mounted).
+  ingest:
+    image: bluenviron/mediamtx:1.9.3
+    restart: unless-stopped
+    volumes:
+      - ./deploy/mediamtx.yml:/mediamtx.yml:ro
+    ports:
+      - '${INGEST_RTMP_PORT:-1935}:1935'
+      - '${INGEST_SRT_PORT:-8890}:8890/udp'
+    depends_on:
+      backend:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
   web:
     build:
       context: .
@@ -29,6 +79,8 @@ services:
     restart: unless-stopped
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+      # Space-separated origins allowed to embed listener pages, e.g. https://www.cvent.com
+      EMBED_ORIGINS: ${EMBED_ORIGINS:-}
     ports:
       - '80:80'
       - '443:443'

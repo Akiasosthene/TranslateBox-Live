@@ -24,14 +24,16 @@ export const SettingsDialog = () => {
   const {
     MODES, modeKey, setModeKey, customInstructions, setCustomInstructions,
     profile, setProfile, active, saveTranscripts, setSaveTranscripts,
-    sourceText, targetText, targetLang,
+    sourceText, targetText, targetLang, autoStopMinutes, setAutoStopMinutes,
+    idleStopMinutes, setIdleStopMinutes, pttKey, setPttKey,
   } = useTranslationSession();
+  const [capturing, setCapturing] = React.useState(false);
   const set = (k) => (v) => setProfile((p) => ({ ...p, [k]: v }));
 
   const buildText = () => {
     const tgt = getTarget(targetLang);
     return [
-      "TranslateBox Live — Transcript",
+      "Syntova — Transcript",
       `Event: ${profile.eventName || "—"}`,
       `Organization: ${profile.organization || "—"}`,
       `Date/time: ${new Date().toLocaleString()}`,
@@ -57,7 +59,7 @@ export const SettingsDialog = () => {
   const exportPdf = () => {
     const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
     const tgt = getTarget(targetLang);
-    const html = `<!doctype html><html><head><meta charset="utf-8"><title>TranslateBox Transcript</title><style>body{font-family:-apple-system,Segoe UI,sans-serif;padding:32px;color:#0f172a;line-height:1.6}h1{font-size:20px}h2{font-size:13px;text-transform:uppercase;letter-spacing:.1em;color:#0891b2;margin-top:22px}.m{font-size:12px;color:#475569}pre{white-space:pre-wrap;font:inherit;font-size:14px}</style></head><body><h1>TranslateBox Live — Transcript</h1><div class="m">Event: ${esc(profile.eventName || "—")}<br/>Organization: ${esc(profile.organization || "—")}<br/>${esc(new Date().toLocaleString())}<br/>Target: ${esc(tgt.name)}</div><h2>${esc(t("Source"))}</h2><pre>${esc(sourceText || "(empty)")}</pre><h2>Translation — ${esc(tgt.name)}</h2><pre>${esc(targetText || "(empty)")}</pre></body></html>`;
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>Syntova Transcript</title><style>body{font-family:-apple-system,Segoe UI,sans-serif;padding:32px;color:#0f172a;line-height:1.6}h1{font-size:20px}h2{font-size:13px;text-transform:uppercase;letter-spacing:.1em;color:#0891b2;margin-top:22px}.m{font-size:12px;color:#475569}pre{white-space:pre-wrap;font:inherit;font-size:14px}</style></head><body><h1>Syntova — Transcript</h1><div class="m">Event: ${esc(profile.eventName || "—")}<br/>Organization: ${esc(profile.organization || "—")}<br/>${esc(new Date().toLocaleString())}<br/>Target: ${esc(tgt.name)}</div><h2>${esc(t("Source"))}</h2><pre>${esc(sourceText || "(empty)")}</pre><h2>Translation — ${esc(tgt.name)}</h2><pre>${esc(targetText || "(empty)")}</pre></body></html>`;
     const url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
     const w = window.open(url, "_blank");
     if (!w) {
@@ -111,12 +113,35 @@ export const SettingsDialog = () => {
           <Field label={t("Speakers")} textarea value={profile.speakers} onChange={set("speakers")} disabled={active} testId="profile-speakers" />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field label={t("Names / Proper Nouns")} textarea value={profile.vocabNames} onChange={set("vocabNames")} disabled={active} testId="profile-vocab-names" />
-            <Field label={t("Biblical Terms")} textarea value={profile.vocabBiblical} onChange={set("vocabBiblical")} disabled={active} testId="profile-vocab-biblical" />
+            <Field label={t("Product and Brand Terms")} textarea value={profile.vocabBiblical} onChange={set("vocabBiblical")} disabled={active} testId="profile-vocab-biblical" />
             <Field label={t("Technical Terms")} textarea value={profile.vocabTechnical} onChange={set("vocabTechnical")} disabled={active} testId="profile-vocab-technical" />
             <Field label={t("Acronyms")} textarea value={profile.vocabAcronyms} onChange={set("vocabAcronyms")} disabled={active} testId="profile-vocab-acronyms" />
           </div>
           <Field label={t("Places")} textarea value={profile.vocabPlaces} onChange={set("vocabPlaces")} disabled={active} testId="profile-vocab-places" />
           <Field label={t("Additional Instructions")} textarea value={profile.additional} onChange={set("additional")} disabled={active} testId="profile-additional" />
+        </div>
+
+        {/* Budget protection */}
+        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
+          <label htmlFor="autostop" className="text-xs font-semibold uppercase tracking-widest text-slate-400 dark:text-slate-500 font-mono">{t("Automatic stop")}</label>
+          <div className="flex items-center gap-2">
+            <input id="autostop" data-testid="autostop-input" type="number" min="0" max="600" step="5" value={autoStopMinutes || 0} onChange={(e) => setAutoStopMinutes(Math.max(0, Math.min(600, Number(e.target.value) || 0)))}
+              className="w-24 h-10 rounded-lg bg-slate-100 dark:bg-[#0F1623] border border-slate-300 dark:border-slate-700 px-3 text-sm" />
+            <span className="text-sm text-slate-500">{t("minutes after the broadcast starts (0 = off)")}</span>
+          </div>
+          <label htmlFor="idlestop" className="block pt-2 text-xs font-semibold uppercase tracking-widest text-slate-400 dark:text-slate-500 font-mono">{t("Stop on silence")}</label>
+          <div className="flex items-center gap-2">
+            <input id="idlestop" data-testid="idlestop-input" type="number" min="0" max="120" step="1" value={idleStopMinutes || 0} onChange={(e) => setIdleStopMinutes(Math.max(0, Math.min(120, Number(e.target.value) || 0)))}
+              className="w-24 h-10 rounded-lg bg-slate-100 dark:bg-[#0F1623] border border-slate-300 dark:border-slate-700 px-3 text-sm" />
+            <span className="text-sm text-slate-500">{t("minutes without speech (0 = off)")}</span>
+          </div>
+          <p className="pt-2 text-xs font-semibold uppercase tracking-widest text-slate-400 dark:text-slate-500 font-mono">{t("Push-to-talk key")}</p>
+          <div className="flex items-center gap-2">
+            <button type="button" data-testid="ptt-key-button" onClick={() => setCapturing(true)}
+              onKeyDown={(e) => { if (!capturing) return; e.preventDefault(); if (e.code !== "Escape" && e.code !== "Tab") setPttKey(e.code); setCapturing(false); }}
+              className="h-10 min-w-24 rounded-lg border border-slate-300 dark:border-slate-700 px-3 text-sm font-mono">{capturing ? t("Press a key…") : pttKey.replace(/^Key|^Digit/, "")}</button>
+            <span className="text-sm text-slate-500">{t("Click, then press the key to hold while speaking.")}</span>
+          </div>
         </div>
 
         {/* Privacy + export */}

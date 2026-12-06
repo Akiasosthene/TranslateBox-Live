@@ -1,6 +1,11 @@
+import { getStreamInput } from "./streamInput";
 import { operatorHeaders } from "./api";
+import { ProgramBus } from "./programBus";
 const OPENAI_CALLS_URL = "https://api.openai.com/v1/realtime/translations/calls";
-const MAX_RECONNECTS = 5;
+// Keep retrying while the operator has not pressed Stop: a live event must
+// survive Wi-Fi blips and the provider closing a long session.
+const MAX_RECONNECTS = Infinity;
+const isSessionEnd = (err) => /expire|maximum (session )?duration|session.*(ended|closed)|timeout/i.test(`${err?.code || ""} ${err?.message || ""}`);
 
 // Handles browser-to-OpenAI real-time translation over WebRTC.
 // The permanent API key stays on the server; this engine only ever sees the
@@ -37,6 +42,8 @@ export class TranslationEngine {
     this._segActive = false;
     this._segMeasured = false;
     this._latencies = [];
+    // Program bus: mixes translation voice / studio voice for monitor + broadcast.
+    this.program = new ProgramBus({ onLog: (level, message, data) => this.log(level, message, data) });
   }
 
   log(level, message, data) {
@@ -52,10 +59,8 @@ export class TranslationEngine {
     if (el) {
       el.playsInline = true;
       el.volume = 1;
-      el.onplaying = () => {
-        this.setStatus({ outputAudio: el.muted ? "muted" : "active" });
-        this.log("info", "Translated audio playback started");
-      };
+      el.onplaying = () => this.log("info", "Program monitor playback started");
+      this.program.attachMonitor(el);
       this._applySink();
     }
   }
@@ -92,6 +97,11 @@ export class TranslationEngine {
 
   // ---- audio capture ----
   async _capture(deviceId, source, ambient) {
+    if (source === "stream") {
+      const input = getStreamInput();
+      if (!input) throw new Error("NO_AUDIO_INPUT::Connect the stream input first (Audio input → Stream).");
+      return input.stream();
+    }
     if (!navigator.mediaDevices?.getUserMedia) throw new Error("Microphone access requires HTTPS or localhost and a supported browser.");
     let stream;
     try {
@@ -120,6 +130,7 @@ export class TranslationEngine {
 
   // ---- input level meter (no output routing => no feedback) ----
   _startMeter(stream) {
+    if (!this.h.onLevel) return; // secondary language channels need no meter
     try {
       this._audioCtx = this._audioCtx || new (window.AudioContext || window.webkitAudioContext)();
       if (this._audioCtx.state === "suspended") this._audioCtx.resume().catch(() => {});
@@ -218,13 +229,16 @@ export class TranslationEngine {
     const generation = ++this._generation;
     this.active = true;
     this.deviceId = deviceId;
-    this.captureSource = "mic";
+    this.captureSource = source === "stream" ? "stream" : "mic";
     this.ambient = ambient;
     this.targetLanguage = targetLanguage;
     this.instructions = instructions;
     this.reconnectAttempts = 0;
     this._latencies = [];
     try {
+      // The audio context is created synchronously here, inside the START
+      // gesture, so browsers allow it to play; setup finishes in parallel.
+      this.programReady = this.program.ensure().catch((e) => this.log("warn", "Program audio unavailable: " + e.message));
       await this._connect();
     } catch (err) {
       if (generation !== this._generation) return;
@@ -241,7 +255,15 @@ export class TranslationEngine {
     const stream = await this._capture(this.deviceId, this.captureSource, this.ambient);
     if (!this.active || generation !== this._generation) { stream.getTracks().forEach(t => t.stop()); return; }
     this.localStream = stream;
-    stream.getAudioTracks().forEach(t => { t.enabled = !this._inputMuted; });
+    stream.getAudioTracks().forEach(t => {
+      t.enabled = !this._inputMuted;
+      // Microphone taken by another app, unplugged, or the phone went to sleep.
+      t.onended = () => {
+        if (!this.active || this.localStream !== stream) return;
+        this.log("warn", "Input track ended, reconnecting the microphone");
+        this._handleDrop();
+      };
+    });
     this.setStatus({ mic: "active" });
     this.log("info", "Input stream acquired", { deviceId: this.deviceId, source: this.captureSource, ambient: this.ambient });
     this._startMeter(stream);
@@ -284,10 +306,9 @@ export class TranslationEngine {
     pc.ontrack = (ev) => {
       if (this.pc !== pc) return;
       this.log("info", "Remote translated audio track received");
-      if (this.audioEl) {
-        this.audioEl.srcObject = ev.streams[0];
-        this._applySink();
-      }
+      const remote = ev.streams[0];
+      Promise.resolve(this.programReady).then(() => { if (this.pc === pc) this.program.setRemoteStream(remote); });
+      this._applySink();
       this.setStatus({ outputAudio: this.audioEl && this.audioEl.muted ? "muted" : "active" });
     };
 
@@ -296,7 +317,14 @@ export class TranslationEngine {
     const dc = pc.createDataChannel("oai-events");
     this.dc = dc;
     dc.onopen = () => this.log("info", "Realtime data channel open");
-    dc.onclose = () => this.log("info", "Realtime data channel closed");
+    dc.onclose = () => {
+      this.log("info", "Realtime data channel closed");
+      // The provider ends long sessions by closing the channel: start a new one.
+      if (this.active && this.dc === dc && !this._reconnecting) {
+        this.reconnectAttempts = 0;
+        this._handleDrop();
+      }
+    };
     dc.onmessage = (e) => this._onEvent(e.data);
 
     const offer = await pc.createOffer();
@@ -412,6 +440,12 @@ export class TranslationEngine {
         break;
       case "error":
         this.log("error", "Realtime API error", ev.error || ev);
+        if (isSessionEnd(ev.error)) {
+          // Normal end of a long session: reconnect quietly.
+          this.reconnectAttempts = 0;
+          this._handleDrop();
+          break;
+        }
         this.h.onError?.(ev.error?.message || "Realtime API error");
         break;
       default:
@@ -434,11 +468,11 @@ export class TranslationEngine {
     const n = this.reconnectAttempts;
     this.setStatus({ openai: "connecting", reconnectCount: n });
     this.h.onMetrics?.({ reconnectCount: n });
-    this.log("warn", `Connection dropped — reconnect attempt ${n}/${MAX_RECONNECTS}`);
-    this.h.onError?.(`RECONNECTING… (${n}/${MAX_RECONNECTS})`);
+    this.log("warn", `Connection dropped, reconnect attempt ${n}`);
+    this.h.onError?.(`RECONNECTING… (${n})`);
     this._stopMeter();
     this._teardownPc();
-    await new Promise((r) => setTimeout(r, Math.min(1200 * n, 5000)));
+    await new Promise((r) => setTimeout(r, Math.min(1000 * n, 10000)));
     if (!this.active || generation !== this._generation) {
       this._reconnecting = false;
       return;
@@ -460,7 +494,7 @@ export class TranslationEngine {
   _teardownPc() {
     clearTimeout(this._statsTimer);
     clearTimeout(this._disconnectTimer);
-    if (this.audioEl) this.audioEl.srcObject = null;
+    this.program.setRemoteStream(null);
     if (this.dc) {
       try {
         this.dc.close();
@@ -507,7 +541,7 @@ export class TranslationEngine {
     this._reconnecting = false;
     this._resetSegment();
     this._teardown();
-    if (this.audioEl) this.audioEl.srcObject = null;
+    this.program.clearSpeech();
     this.setStatus({
       mic: "idle",
       openai: "standby",
